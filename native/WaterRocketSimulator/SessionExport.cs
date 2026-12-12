@@ -16,6 +16,7 @@ internal static class SessionExport
         AppendCsvRow(builder, "exported_utc", DateTimeOffset.UtcNow.ToString("O", CultureInfo.InvariantCulture), string.Empty);
         AppendCsvRow(builder, "session_id", session.Id, string.Empty);
         AppendCsvRow(builder, "session_name", session.Name, string.Empty);
+        AppendCsvRow(builder, "has_result", session.HasResult ? "true" : "false", string.Empty);
         AppendCsvRow(builder, "gas", session.Gas, string.Empty);
         AppendCsvRow(builder, "pressure", Format(session.PressureBarAbsolute), "bar_absolute");
         AppendCsvRow(builder, "bottle_count", Format(session.BottleCount), "pcs");
@@ -122,6 +123,7 @@ internal static class SessionExport
             {
                 session.Id,
                 session.Name,
+                session.HasResult,
                 session.Description,
                 session.Preset,
                 session.Gas,

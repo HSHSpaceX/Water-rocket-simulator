@@ -1,7 +1,4 @@
 using System.Globalization;
-using System.Text;
-using System.Text.Json;
-using System.Text.Json.Serialization;
 using Microsoft.UI;
 using Microsoft.UI.Windowing;
 using Microsoft.UI.Xaml;
@@ -12,7 +9,6 @@ using Microsoft.UI.Xaml.Shapes;
 using Windows.Graphics;
 using Windows.Storage;
 using Windows.Storage.Pickers;
-using Windows.Storage.Streams;
 using Windows.UI;
 using StorageUnicodeEncoding = Windows.Storage.Streams.UnicodeEncoding;
 
@@ -495,6 +491,7 @@ public sealed partial class MainWindow : Window
         }
 
         var session = _activeSession;
+        var previousInputs = session.HasResult ? session.Session_CopyInputs() : null;
         session.BottleCount = ToInteger(BottleCountNumberBox.Value);
         session.BottleVolumeLiters = BottleVolumeNumberBox.Value;
         session.BottlePreset = GetSelectedBottlePreset();
@@ -517,6 +514,13 @@ public sealed partial class MainWindow : Window
         session.FrontalAreaCm2 = FrontalAreaNumberBox.Value;
         session.Connectors = _connectorRows.Select(row => row.Read()).ToList();
         session.Description = session.FormatLocalizedMetricSummary();
+
+        if (previousInputs is not null && !session.Session_HasSameInputs(previousInputs))
+        {
+            session.ApplyResult(null);
+            UpdateMetricValues(session);
+            QueueRedrawChart();
+        }
 
         UpdateSessionNavigationItem(session);
         UpdateSessionHeader();
@@ -759,6 +763,19 @@ public sealed partial class MainWindow : Window
         }
     }
 
+    private void Session_RefreshEditedResult()
+    {
+        if (_initialized && !_suppressFormEvents && _activeSession?.HasResult == true)
+        {
+            CommitActiveSessionFromForm();
+        }
+    }
+
+    private void Parameter_ValueChanged(NumberBox sender, NumberBoxValueChangedEventArgs args)
+    {
+        Session_RefreshEditedResult();
+    }
+
     private void ConnectorNumberBox_ValueChanged(NumberBox sender, NumberBoxValueChangedEventArgs args)
     {
         if (_suppressFormEvents)
@@ -767,6 +784,7 @@ public sealed partial class MainWindow : Window
         }
 
         UpdateDerivedFormText();
+        Session_RefreshEditedResult();
     }
 
     private void ShowSimulationView()
@@ -802,11 +820,13 @@ public sealed partial class MainWindow : Window
 
         CommitActiveSessionFromForm();
         var session = _activeSession;
+        var inputs = session.Session_CopyInputs();
         SetRunningState(true);
 
         try
         {
-            var result = await Task.Run(() => SimulationEngine.Run(session));
+            var result = await Task.Run(() => SimulationEngine.Run(inputs));
+            if (!session.Session_HasSameInputs(inputs)) return;
             session.ApplyResult(result);
             session.Description = session.FormatLocalizedMetricSummary();
             UpdateSessionNavigationItem(session);
@@ -928,6 +948,7 @@ public sealed partial class MainWindow : Window
         }
 
         UpdateDerivedFormText();
+        Session_RefreshEditedResult();
     }
 
     private void BottleCountNumberBox_ValueChanged(NumberBox sender, NumberBoxValueChangedEventArgs args)
@@ -948,6 +969,7 @@ public sealed partial class MainWindow : Window
         {
             _suppressFormEvents = false;
         }
+        Session_RefreshEditedResult();
     }
 
     private void BottleVolumeNumberBox_ValueChanged(NumberBox sender, NumberBoxValueChangedEventArgs args)
@@ -968,6 +990,7 @@ public sealed partial class MainWindow : Window
         }
 
         UpdateDerivedFormText();
+        Session_RefreshEditedResult();
     }
 
     private void GasComboBox_SelectionChanged(object sender, SelectionChangedEventArgs e)
@@ -975,6 +998,7 @@ public sealed partial class MainWindow : Window
         if (!_suppressFormEvents)
         {
             UpdateDerivedFormText();
+            Session_RefreshEditedResult();
         }
     }
 
@@ -1283,166 +1307,6 @@ public sealed partial class MainWindow : Window
         return string.IsNullOrWhiteSpace(sanitized) ? "water-rocket" : sanitized.Trim();
     }
 
-    private static string BuildSessionCsv(SimulationSession session)
-    {
-        var builder = new StringBuilder();
-        AppendCsvRow(builder, "field", "value", "unit");
-        AppendCsvRow(builder, "application", Localization.Text(AppLanguage.Current, Localization.AppTitle), string.Empty);
-        AppendCsvRow(builder, "model_version", SimulationEngine.FormatModelVersion(), string.Empty);
-        AppendCsvRow(builder, "exported_utc", DateTimeOffset.UtcNow.ToString("O", CultureInfo.InvariantCulture), string.Empty);
-        AppendCsvRow(builder, "session_id", session.Id, string.Empty);
-        AppendCsvRow(builder, "session_name", session.Name, string.Empty);
-        AppendCsvRow(builder, "gas", session.Gas, string.Empty);
-        AppendCsvRow(builder, "pressure", FormatInvariant(session.PressureBarAbsolute), "bar_absolute");
-        AppendCsvRow(builder, "bottle_count", FormatInvariant(session.BottleCount), "pcs");
-        AppendCsvRow(builder, "bottle_volume", FormatInvariant(session.BottleVolumeLiters), "L_per_bottle");
-        AppendCsvRow(builder, "total_bottle_volume", FormatInvariant(session.BottleCount * session.BottleVolumeLiters), "L");
-        AppendCsvRow(builder, "water_fill", FormatInvariant(session.WaterFillPercent), "%");
-        AppendCsvRow(builder, "outlet_diameter", FormatInvariant(session.OutletDiameterMm), "mm");
-        AppendCsvRow(builder, "dry_mass", FormatInvariant(session.DryMassKg), "kg");
-        AppendCsvRow(builder, "water_temperature", FormatInvariant(session.WaterTemperatureCelsius), "degC");
-        AppendCsvRow(builder, "water_density", FormatInvariant(session.WaterDensityKgM3), "kg/m3");
-        AppendCsvRow(builder, "liquid_discharge_coefficient", FormatInvariant(session.LiquidDischargeCoefficient), string.Empty);
-        AppendCsvRow(builder, "gas_discharge_coefficient", FormatInvariant(session.GasDischargeCoefficient), string.Empty);
-        AppendCsvRow(builder, "total_impulse", FormatInvariant(session.TotalImpulseNs), "N_s");
-        AppendCsvRow(builder, "burn_time", FormatInvariant(session.BurnTimeSeconds), "s");
-        AppendCsvRow(builder, "specific_impulse", FormatInvariant(session.SpecificImpulseSeconds), "s");
-        AppendCsvRow(builder, "delta_v_ideal", FormatInvariant(session.DeltaVms), "m/s");
-        AppendCsvRow(builder, "peak_thrust", FormatInvariant(session.PeakThrustN), "N");
-        AppendCsvRow(builder, "connector_volume", FormatInvariant(session.ConnectorVolumeMl), "mL");
-        AppendCsvRow(builder, "minimum_bottleneck_diameter", FormatInvariant(session.BottleneckDiameterMm), "mm");
-        AppendCsvRow(builder, "maximum_connector_pressure_drop", FormatInvariant(session.MaxConnectorPressureDropBar), "bar");
-        AppendCsvRow(builder, "propellant_mass", FormatInvariant(session.PropellantMassKg), "kg");
-        AppendCsvRow(builder, "initial_gas_volume", FormatInvariant(session.InitialGasVolumeLiters), "L");
-        AppendCsvRow(builder, "integration_steps", FormatInvariant(session.IntegrationSteps), string.Empty);
-        AppendCsvRow(builder, "model_assumptions", session.ModelAssumptions, string.Empty);
-
-        for (var index = 0; index < session.Connectors.Count; index++)
-        {
-            var connector = session.Connectors[index];
-            AppendCsvRow(
-                builder,
-                $"connector_{index + 1}",
-                $"ID={FormatInvariant(connector.InnerDiameterMm)} mm; L={FormatInvariant(connector.LengthMm)} mm; K={FormatInvariant(connector.MinorLossCoefficient)}",
-                string.Empty);
-        }
-
-        builder.AppendLine();
-        AppendCsvRow(
-            builder,
-            "time_s",
-            "thrust_N",
-            "chamber_pressure_bar",
-            "water_mass_kg",
-            "acceleration_m_s2",
-            "ideal_velocity_m_s",
-            "connector_pressure_loss_bar");
-
-        var count = session.TimeSeconds.Length;
-        for (var index = 0; index < count; index++)
-        {
-            AppendCsvRow(
-                builder,
-                FormatInvariant(session.TimeSeconds[index]),
-                FormatInvariant(GetSeriesValue(session, ChartMetric.Thrust, index)),
-                FormatInvariant(GetSeriesValue(session, ChartMetric.Pressure, index)),
-                FormatInvariant(GetSeriesValue(session, ChartMetric.WaterMass, index)),
-                FormatInvariant(GetSeriesValue(session, ChartMetric.Acceleration, index)),
-                FormatInvariant(GetSeriesValue(session, ChartMetric.Velocity, index)),
-                FormatInvariant(GetSeriesValue(session, ChartMetric.PressureLoss, index)));
-        }
-
-        return builder.ToString();
-    }
-
-    private static double? GetSeriesValue(SimulationSession session, ChartMetric metric, int index)
-    {
-        return session.Series.TryGetValue(metric, out var values) && index >= 0 && index < values.Length
-            ? values[index]
-            : null;
-    }
-
-    private static string FormatInvariant(double? value)
-    {
-        return value.HasValue
-            ? value.Value.ToString("G17", CultureInfo.InvariantCulture)
-            : string.Empty;
-    }
-
-    private static void AppendCsvRow(StringBuilder builder, params string[] values)
-    {
-        builder.AppendLine(string.Join(",", values.Select(EscapeCsv)));
-    }
-
-    private static string EscapeCsv(string? value)
-    {
-        var text = value ?? string.Empty;
-        return text.IndexOfAny([',', '"', '\r', '\n']) >= 0
-            ? $"\"{text.Replace("\"", "\"\"", StringComparison.Ordinal)}\""
-            : text;
-    }
-
-    private string BuildAllSessionsJson()
-    {
-        var options = new JsonSerializerOptions
-        {
-            WriteIndented = true,
-            NumberHandling = JsonNumberHandling.AllowNamedFloatingPointLiterals,
-            Converters = { new JsonStringEnumConverter() }
-        };
-
-        var payload = new
-        {
-            application = Localization.Text(AppLanguage.Current, Localization.AppTitle),
-            modelVersion = SimulationEngine.FormatModelVersion(),
-            exportedUtc = DateTimeOffset.UtcNow,
-            modelAssumptions =
-                "Shared-plenum bottle bank; series connector flow path; Darcy-Weisbach friction and minor losses; " +
-                "adiabatic isentropic gas expansion; choked/subsonic nozzle flow; liquid Bernoulli discharge; " +
-                "gravity, aerodynamic drag, tank elasticity, leakage and two-phase effects excluded.",
-            sessions = _sessions.Select(session => new
-            {
-                session.Id,
-                session.Name,
-                session.Description,
-                session.Preset,
-                session.Gas,
-                session.PressureBarAbsolute,
-                session.BottlePreset,
-                session.BottleCount,
-                session.BottleVolumeLiters,
-                session.OutletDiameterMm,
-                session.WaterFillPercent,
-                session.WaterTemperatureCelsius,
-                session.DryMassKg,
-                session.WaterDensityKgM3,
-                session.LiquidDischargeCoefficient,
-                session.GasDischargeCoefficient,
-                session.Connectors,
-                session.TotalImpulseNs,
-                session.BurnTimeSeconds,
-                session.SpecificImpulseSeconds,
-                session.DeltaVms,
-                session.PeakThrustN,
-                session.MaxConnectorPressureDropBar,
-                session.ConnectorVolumeMl,
-                session.BottleneckDiameterMm,
-                session.PropellantMassKg,
-                session.InitialGasVolumeLiters,
-                session.SampleCount,
-                session.IntegrationSteps,
-                session.LastRunUtc,
-                session.ModelAssumptions,
-                session.TimeSeconds,
-                Series = session.Series.ToDictionary(
-                    pair => pair.Key.ToString(),
-                    pair => pair.Value)
-            }).ToArray()
-        };
-
-        return JsonSerializer.Serialize(payload, options);
-    }
-
     private async Task ShowMessageAsync(string title, string message)
     {
         var dialog = new ContentDialog
@@ -1484,16 +1348,10 @@ public sealed partial class MainWindow : Window
             ? availableSeries
             : [];
         var times = _activeSession?.TimeSeconds ?? [];
-        var finiteValues = series.Where(double.IsFinite).ToArray();
-        var maximumValue = finiteValues.Length == 0 ? 0 : finiteValues.Max();
+        var indices = ChartSampling.Chart_SelectIndices(times, series, (int)Math.Ceiling(plotWidth));
+        var maximumValue = indices.Count > 0 ? indices.Max(index => series[index]) : 0;
         var scaleMaximum = NiceMaximum(maximumValue);
-        var maximumTime = times.Length > 0 && double.IsFinite(times[^1])
-            ? Math.Max(0, times[^1])
-            : _activeSession?.BurnTimeSeconds ?? 0;
-        if (maximumTime <= 0)
-        {
-            maximumTime = 1;
-        }
+        var maximumTime = indices.Count > 0 && times[indices[^1]] > 0 ? times[indices[^1]] : 1;
 
         for (var index = 0; index <= 4; index++)
         {
@@ -1559,8 +1417,7 @@ public sealed partial class MainWindow : Window
         Canvas.SetTop(timeLabel, height - 18);
         ChartCanvas.Children.Add(timeLabel);
 
-        var usableCount = Math.Min(series.Length, times.Length);
-        if (usableCount < 2)
+        if (indices.Count < 2)
         {
             var emptyLabel = new TextBlock
             {
@@ -1574,7 +1431,6 @@ public sealed partial class MainWindow : Window
             return;
         }
 
-        var stride = Math.Max(1, usableCount / 2200);
         var points = new PointCollection();
         var areaPoints = new PointCollection
         {
@@ -1584,14 +1440,9 @@ public sealed partial class MainWindow : Window
         var peakX = left;
         var peakY = top + plotHeight;
 
-        for (var index = 0; index < usableCount; index += stride)
+        foreach (var index in indices)
         {
             AddChartPoint(index);
-        }
-
-        if ((usableCount - 1) % stride != 0)
-        {
-            AddChartPoint(usableCount - 1);
         }
 
         areaPoints.Add(new Windows.Foundation.Point(
@@ -1630,7 +1481,7 @@ public sealed partial class MainWindow : Window
                 Foreground = secondaryBrush,
                 Text = $"{FormatAxis(peakValue)} {Localization.MetricUnit(_selectedMetric)}"
             };
-            Canvas.SetLeft(peakLabel, Math.Clamp(peakX + 8, left, width - 94));
+            Canvas.SetLeft(peakLabel, Math.Clamp(peakX + 8, left, Math.Max(left, width - 94)));
             Canvas.SetTop(peakLabel, Math.Max(top - 2, peakY - 18));
             ChartCanvas.Children.Add(peakLabel);
         }
@@ -1640,18 +1491,7 @@ public sealed partial class MainWindow : Window
         void AddChartPoint(int index)
         {
             var value = series[index];
-            if (!double.IsFinite(value))
-            {
-                value = 0;
-            }
-
-            value = Math.Max(0, value);
             var time = times[index];
-            if (!double.IsFinite(time))
-            {
-                time = 0;
-            }
-
             var x = left + plotWidth * Math.Clamp(time / maximumTime, 0, 1);
             var y = top + plotHeight * (1 - Math.Clamp(value / scaleMaximum, 0, 1));
             points.Add(new Windows.Foundation.Point(x, y));

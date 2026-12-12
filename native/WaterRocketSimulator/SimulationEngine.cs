@@ -99,13 +99,13 @@ internal static class SimulationEngine
 
     private sealed record GasProperties(double Gamma, double SpecificGasConstant, double ViscosityPaS);
 
-    private sealed record FlowResult(
+    private readonly record struct FlowResult(
         double MassFlowKgS,
         double ExitVelocityMs,
         double ExitPressurePa,
         double PressureLossPa);
 
-    private sealed record Atmosphere(double DensityKgM3, double TemperatureK, double PressurePa);
+    private readonly record struct Atmosphere(double DensityKgM3, double TemperatureK, double PressurePa);
 
     private sealed record ConnectorSegment(double DiameterM, double LengthM, double MinorLossCoefficient)
     {
@@ -155,6 +155,10 @@ internal static class SimulationEngine
         var propellantMassKg = waterMassKg + initialGasMassKg;
 
         var isentropicConstant = pressurePa * Math.Pow(initialGasVolumeM3, gas.Gamma);
+        var fullGasVolumeM3 = bottleVolumeM3 + connectorVolumeM3;
+        var equilibriumVolumeM3 = initialGasVolumeM3 * Math.Pow(pressurePa / SeaLevelPressurePa, 1.0 / gas.Gamma);
+        var residualWaterM3 = Math.Max(0, fullGasVolumeM3 - equilibriumVolumeM3);
+        var residualGasKg = initialGasMassKg * (fullGasVolumeM3 / equilibriumVolumeM3);
         var currentGasVolumeM3 = initialGasVolumeM3;
         var currentWaterVolumeM3 = waterVolumeM3;
         var remainingGasMassKg = initialGasMassKg;
@@ -237,131 +241,86 @@ internal static class SimulationEngine
         }
 
         AddSample(0, 0, 0);
-        var recordStride = Math.Max(1, (int)Math.Round(RecordIntervalSeconds / TimeStepSeconds));
-        var nextRecordStep = recordStride;
+        var recordNumber = 1;
 
         while (timeSeconds < MaximumSimulationSeconds)
         {
+            var nextRecordSeconds = recordNumber * RecordIntervalSeconds;
+            var stepSeconds = Math.Min(TimeStepSeconds, nextRecordSeconds - timeSeconds);
+            var phaseAtStart = phase;
+            var previousWaterVolumeM3 = currentWaterVolumeM3;
+            var previousGasMassKg = remainingGasMassKg;
+            var previousPressurePa = phasePressurePa;
             var thrustN = 0.0;
             var pressureLossPa = 0.0;
             var hasPropulsiveFlow = false;
 
             if (phase == FlightPhase.LiquidDischarge)
             {
-                if (currentWaterVolumeM3 <= 1e-12)
+                var flow = SolveLiquidFlow(
+                    phasePressurePa, liquidEffectiveAreaM2, connectors,
+                    session.WaterDensityKgM3, waterViscosityPaS);
+                if (flow.MassFlowKgS > 1e-10 && flow.ExitVelocityMs > 0)
                 {
-                    currentWaterVolumeM3 = 0;
-                    phase = FlightPhase.GasDischarge;
-                }
-                else
-                {
-                    var flow = SolveLiquidFlow(
-                        phasePressurePa,
-                        liquidEffectiveAreaM2,
-                        connectors,
-                        session.WaterDensityKgM3,
-                        waterViscosityPaS);
+                    thrustN = flow.MassFlowKgS * flow.ExitVelocityMs;
+                    pressureLossPa = flow.PressureLossPa;
+                    hasPropulsiveFlow = true;
 
-                    if (flow.MassFlowKgS > 1e-10 && flow.ExitVelocityMs > 0)
+                    var volumeFlowM3S = flow.MassFlowKgS / session.WaterDensityKgM3;
+                    var timeToBoundary = (currentWaterVolumeM3 - residualWaterM3) / volumeFlowM3S;
+                    if (timeToBoundary <= stepSeconds)
                     {
-                        thrustN = flow.MassFlowKgS * flow.ExitVelocityMs;
-                        pressureLossPa = flow.PressureLossPa;
-                        hasPropulsiveFlow = true;
-
-                        var expelledVolumeM3 = Math.Min(
-                            currentWaterVolumeM3,
-                            flow.MassFlowKgS / session.WaterDensityKgM3 * TimeStepSeconds);
-                        currentWaterVolumeM3 -= expelledVolumeM3;
-                        currentGasVolumeM3 += expelledVolumeM3;
-                        phasePressurePa = isentropicConstant /
-                            Math.Pow(Math.Max(1e-12, currentGasVolumeM3), gas.Gamma);
-                        temperatureK = phasePressurePa * currentGasVolumeM3 /
-                            Math.Max(1e-9, initialGasMassKg * gas.SpecificGasConstant);
-
-                        if (currentWaterVolumeM3 <= 1e-12)
-                        {
-                            currentWaterVolumeM3 = 0;
-                            currentGasVolumeM3 = bottleVolumeM3 + connectorVolumeM3;
-                            phasePressurePa = isentropicConstant /
-                                Math.Pow(currentGasVolumeM3, gas.Gamma);
-                            phase = FlightPhase.GasDischarge;
-                        }
+                        stepSeconds = timeToBoundary;
+                        currentWaterVolumeM3 = residualWaterM3;
+                        phase = residualWaterM3 > 0 ? FlightPhase.Coast : FlightPhase.GasDischarge;
                     }
                     else
                     {
-                        phase = FlightPhase.GasDischarge;
+                        currentWaterVolumeM3 -= volumeFlowM3S * stepSeconds;
                     }
-                }
-            }
 
-            if (phase == FlightPhase.GasDischarge)
-            {
-                if (remainingGasMassKg <= 1e-12 || phasePressurePa <= SeaLevelPressurePa)
+                    currentGasVolumeM3 = fullGasVolumeM3 - currentWaterVolumeM3;
+                    phasePressurePa = isentropicConstant / Math.Pow(currentGasVolumeM3, gas.Gamma);
+                    temperatureK = phasePressurePa * currentGasVolumeM3 /
+                        (initialGasMassKg * gas.SpecificGasConstant);
+                }
+                else
                 {
                     phase = FlightPhase.Coast;
-                    phasePressurePa = SeaLevelPressurePa;
                 }
-                else
+            }
+            else if (phase == FlightPhase.GasDischarge)
+            {
+                var flow = SolveGasFlow(
+                    phasePressurePa, temperatureK, gasEffectiveAreaM2, connectors, gas);
+                if (flow.MassFlowKgS > 1e-12 && remainingGasMassKg > residualGasKg)
                 {
-                    var flow = SolveGasFlow(
-                        phasePressurePa,
-                        temperatureK,
-                        gasEffectiveAreaM2,
-                        connectors,
-                        gas);
+                    var pressureThrustN = gasEffectiveAreaM2 * (flow.ExitPressurePa - SeaLevelPressurePa);
+                    thrustN = Math.Max(0, flow.MassFlowKgS * flow.ExitVelocityMs + pressureThrustN);
+                    pressureLossPa = flow.PressureLossPa;
+                    hasPropulsiveFlow = true;
 
-                    if (flow.MassFlowKgS > 1e-12)
+                    var timeToBoundary = (remainingGasMassKg - residualGasKg) / flow.MassFlowKgS;
+                    if (timeToBoundary <= stepSeconds)
                     {
-                        var pressureThrustN = gasEffectiveAreaM2 *
-                            (flow.ExitPressurePa - SeaLevelPressurePa);
-                        thrustN = Math.Max(
-                            0,
-                            flow.MassFlowKgS * flow.ExitVelocityMs + pressureThrustN);
-                        pressureLossPa = flow.PressureLossPa;
-                        hasPropulsiveFlow = true;
-
-                        var previousGasMassKg = remainingGasMassKg;
-                        remainingGasMassKg = Math.Max(
-                            0,
-                            remainingGasMassKg - flow.MassFlowKgS * TimeStepSeconds);
-
-                        if (remainingGasMassKg <= 1e-12)
-                        {
-                            remainingGasMassKg = 0;
-                            phase = FlightPhase.Coast;
-                            phasePressurePa = SeaLevelPressurePa;
-                        }
-                        else
-                        {
-                            phasePressurePa *= Math.Pow(
-                                remainingGasMassKg / previousGasMassKg,
-                                gas.Gamma);
-                            temperatureK = phasePressurePa * currentGasVolumeM3 /
-                                Math.Max(1e-9, remainingGasMassKg * gas.SpecificGasConstant);
-
-                            if (phasePressurePa <= SeaLevelPressurePa)
-                            {
-                                phase = FlightPhase.Coast;
-                                phasePressurePa = SeaLevelPressurePa;
-                            }
-                        }
+                        stepSeconds = timeToBoundary;
+                        remainingGasMassKg = residualGasKg;
+                        phasePressurePa = SeaLevelPressurePa;
+                        phase = FlightPhase.Coast;
                     }
                     else
                     {
-                        phase = FlightPhase.Coast;
-                        phasePressurePa = SeaLevelPressurePa;
+                        remainingGasMassKg -= flow.MassFlowKgS * stepSeconds;
+                        phasePressurePa *= Math.Pow(remainingGasMassKg / previousGasMassKg, gas.Gamma);
                     }
-                }
-            }
 
-            if (hasPropulsiveFlow && thrustN > 0)
-            {
-                var vehicleMassKg = VehicleMassKg();
-                totalImpulseNs += thrustN * TimeStepSeconds;
-                deltaVms += thrustN / vehicleMassKg * TimeStepSeconds;
-                peakThrustN = Math.Max(peakThrustN, thrustN);
-                maximumLossPa = Math.Max(maximumLossPa, pressureLossPa);
-                burnTimeSeconds = timeSeconds + TimeStepSeconds;
+                    temperatureK = phasePressurePa * currentGasVolumeM3 /
+                        (remainingGasMassKg * gas.SpecificGasConstant);
+                }
+                else
+                {
+                    phase = FlightPhase.Coast;
+                }
             }
 
             var currentMassKg = VehicleMassKg();
@@ -388,6 +347,8 @@ internal static class SimulationEngine
             var previousXMeters = xMeters;
             var previousAltitudeMeters = altitudeMeters;
 
+            var previousVelocityXMs = velocityXMs;
+            var previousVelocityYMs = velocityYMs;
             if (!hasLiftedOff && accelerationY <= 0)
             {
                 velocityXMs = 0;
@@ -402,13 +363,13 @@ internal static class SimulationEngine
                     hasLiftedOff = true;
                 }
 
-                velocityXMs += accelerationX * TimeStepSeconds;
-                velocityYMs += accelerationY * TimeStepSeconds;
-                xMeters += velocityXMs * TimeStepSeconds;
-                altitudeMeters += velocityYMs * TimeStepSeconds;
+                velocityXMs += accelerationX * stepSeconds;
+                velocityYMs += accelerationY * stepSeconds;
+                xMeters += velocityXMs * stepSeconds;
+                altitudeMeters += velocityYMs * stepSeconds;
             }
 
-            timeSeconds += TimeStepSeconds;
+            timeSeconds += stepSeconds;
             integrationSteps++;
 
             if (hasLiftedOff && altitudeMeters <= 0 && velocityYMs <= 0)
@@ -417,10 +378,26 @@ internal static class SimulationEngine
                 var landingFraction = previousAltitudeMeters > 0 && denominator > 1e-12
                     ? Math.Clamp(previousAltitudeMeters / denominator, 0, 1)
                     : 1.0;
-                timeSeconds = previousTimeSeconds + TimeStepSeconds * landingFraction;
-                xMeters = previousXMeters + velocityXMs * TimeStepSeconds * landingFraction;
+                stepSeconds *= landingFraction;
+                timeSeconds = previousTimeSeconds + stepSeconds;
+                velocityXMs = previousVelocityXMs + accelerationX * stepSeconds;
+                velocityYMs = previousVelocityYMs + accelerationY * stepSeconds;
+                xMeters = previousXMeters + (xMeters - previousXMeters) * landingFraction;
                 altitudeMeters = 0;
                 hasLanded = true;
+                if (hasPropulsiveFlow && landingFraction < 1)
+                {
+                    // End the material balance at the same instant as the flight trace.
+                    currentWaterVolumeM3 = previousWaterVolumeM3 +
+                        (currentWaterVolumeM3 - previousWaterVolumeM3) * landingFraction;
+                    remainingGasMassKg = previousGasMassKg +
+                        (remainingGasMassKg - previousGasMassKg) * landingFraction;
+                    currentGasVolumeM3 = fullGasVolumeM3 - currentWaterVolumeM3;
+                    phasePressurePa = phaseAtStart == FlightPhase.LiquidDischarge
+                        ? isentropicConstant / Math.Pow(currentGasVolumeM3, gas.Gamma)
+                        : previousPressurePa * Math.Pow(remainingGasMassKg / previousGasMassKg, gas.Gamma);
+                    currentMassKg = VehicleMassKg();
+                }
             }
 
             var speedAfterStepMs = Math.Sqrt(
@@ -428,12 +405,26 @@ internal static class SimulationEngine
             maxSpeedMs = Math.Max(maxSpeedMs, speedAfterStepMs);
             apogeeMeters = Math.Max(apogeeMeters, altitudeMeters);
             rangeMeters = Math.Max(rangeMeters, xMeters);
-            dragLossJoules += currentDragN * speedBeforeStepMs * TimeStepSeconds;
+            dragLossJoules += currentDragN * speedBeforeStepMs * stepSeconds;
 
-            if (integrationSteps >= nextRecordStep || hasLanded)
+            if (hasPropulsiveFlow && thrustN > 0)
+            {
+                totalImpulseNs += thrustN * stepSeconds;
+                deltaVms += thrustN / currentMassKg * stepSeconds;
+                peakThrustN = Math.Max(peakThrustN, thrustN);
+                maximumLossPa = Math.Max(maximumLossPa, pressureLossPa);
+                burnTimeSeconds = timeSeconds;
+            }
+
+            // Keep the regular sample grid independent of extra phase-boundary samples.
+            var reachedRecordTime = timeSeconds >= nextRecordSeconds - 1e-12;
+            if (reachedRecordTime)
+            {
+                recordNumber++;
+            }
+            if ((reachedRecordTime || phase != phaseAtStart || hasLanded) && timeSeconds > timeSeries[^1])
             {
                 AddSample(thrustN, pressureLossPa, timeSeconds);
-                nextRecordStep = integrationSteps + recordStride;
             }
 
             if (hasLanded)
@@ -453,8 +444,7 @@ internal static class SimulationEngine
             throw new SimulationValidationException(SimulationInputError.Timeout);
         }
 
-        if (timeSeries.Count == 0 ||
-            timeSeries[^1] < timeSeconds - TimeStepSeconds * 0.25)
+        if (timeSeries[^1] < timeSeconds)
         {
             AddSample(0, 0, timeSeconds);
         }
@@ -468,21 +458,20 @@ internal static class SimulationEngine
             ? totalImpulseNs / (propellantMassKg * StandardGravity)
             : 0;
 
-        var series = CreateSeries(
-            timeSeries,
-            thrustSeries,
-            pressureSeries,
-            waterMassSeries,
-            accelerationSeries,
-            velocitySeries,
-            pressureLossSeries,
-            altitudeSeries,
-            dragSeries);
-
         return new SimulationRunResult
         {
             TimeSeconds = timeSeries.ToArray(),
-            Series = series,
+            Series = new Dictionary<ChartMetric, double[]>
+            {
+                [ChartMetric.Thrust] = thrustSeries.ToArray(),
+                [ChartMetric.Pressure] = pressureSeries.ToArray(),
+                [ChartMetric.WaterMass] = waterMassSeries.ToArray(),
+                [ChartMetric.Acceleration] = accelerationSeries.ToArray(),
+                [ChartMetric.Velocity] = velocitySeries.ToArray(),
+                [ChartMetric.PressureLoss] = pressureLossSeries.ToArray(),
+                [ChartMetric.Altitude] = altitudeSeries.ToArray(),
+                [ChartMetric.Drag] = dragSeries.ToArray()
+            },
             TotalImpulseNs = FiniteOr(totalImpulseNs, 0),
             BurnTimeSeconds = FiniteOr(burnTimeSeconds, 0),
             FlightTimeSeconds = FiniteOr(flightTimeSeconds, 0),
@@ -500,41 +489,12 @@ internal static class SimulationEngine
             InitialGasVolumeLiters = FiniteOr(initialGasVolumeM3 * 1000.0, 0),
             IntegrationSteps = integrationSteps,
             ModelAssumptions =
-                "Engineering estimate, model 3.0: shared gas plenum across the bottle bank; " +
+                $"Engineering estimate, model {FormatModelVersion()}: shared gas plenum across the bottle bank; " +
                 "exactly BottleCount-1 series connector segments; Darcy-Weisbach friction and minor losses; " +
                 "adiabatic blowdown; choked/subsonic nozzle flow; standard troposphere; gravity; " +
                 "quadratic aerodynamic drag; full two-dimensional ascent, coast and descent to ground. " +
                 "Not modeled: bottle elasticity, leakage, two-phase mixture, wind, launcher dynamics, " +
                 "tumbling, or structural safety."
-        };
-    }
-
-    private static IReadOnlyDictionary<ChartMetric, double[]> CreateSeries(
-        IReadOnlyList<double> timeSeries,
-        IReadOnlyList<double> thrustSeries,
-        IReadOnlyList<double> pressureSeries,
-        IReadOnlyList<double> waterMassSeries,
-        IReadOnlyList<double> accelerationSeries,
-        IReadOnlyList<double> velocitySeries,
-        IReadOnlyList<double> pressureLossSeries,
-        IReadOnlyList<double> altitudeSeries,
-        IReadOnlyList<double> dragSeries)
-    {
-        static double[] FiniteArray(IReadOnlyList<double> source)
-        {
-            return source.Select(value => FiniteOr(value, 0)).ToArray();
-        }
-
-        return new Dictionary<ChartMetric, double[]>
-        {
-            [ChartMetric.Thrust] = FiniteArray(thrustSeries),
-            [ChartMetric.Pressure] = FiniteArray(pressureSeries),
-            [ChartMetric.WaterMass] = FiniteArray(waterMassSeries),
-            [ChartMetric.Acceleration] = FiniteArray(accelerationSeries),
-            [ChartMetric.Velocity] = FiniteArray(velocitySeries),
-            [ChartMetric.PressureLoss] = FiniteArray(pressureLossSeries),
-            [ChartMetric.Altitude] = FiniteArray(altitudeSeries),
-            [ChartMetric.Drag] = FiniteArray(dragSeries)
         };
     }
 
@@ -702,6 +662,12 @@ internal static class SimulationEngine
 
         var maximumFlowKgS = effectiveOutletAreaM2 *
             Math.Sqrt(2.0 * waterDensityKgM3 * availablePressurePa);
+        if (connectors.Count == 0)
+        {
+            var velocityMs = maximumFlowKgS / (waterDensityKgM3 * effectiveOutletAreaM2);
+            return new FlowResult(maximumFlowKgS, velocityMs, SeaLevelPressurePa, 0);
+        }
+
         var low = 0.0;
         var high = Math.Max(0.0, maximumFlowKgS);
 
@@ -784,6 +750,11 @@ internal static class SimulationEngine
         if (chamberPressurePa <= SeaLevelPressurePa)
         {
             return new FlowResult(0, 0, SeaLevelPressurePa, 0);
+        }
+
+        if (connectors.Count == 0)
+        {
+            return GasNozzleFlow(chamberPressurePa, stagnationTemperatureK, effectiveOutletAreaM2, gas);
         }
 
         var lowPressurePa = SeaLevelPressurePa;
@@ -955,6 +926,6 @@ internal static class SimulationEngine
 
     public static string FormatModelVersion()
     {
-        return "3.0";
+        return "3.1";
     }
 }

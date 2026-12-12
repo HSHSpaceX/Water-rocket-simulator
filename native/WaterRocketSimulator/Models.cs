@@ -190,6 +190,9 @@ internal sealed class SimulationSession
     public double[] TimeSeconds { get; set; } = [];
 
     public IReadOnlyDictionary<ChartMetric, double[]> Series { get; set; } =
+        Session_CreateEmptySeries();
+
+    private static IReadOnlyDictionary<ChartMetric, double[]> Session_CreateEmptySeries() =>
         Enum.GetValues<ChartMetric>().ToDictionary(metric => metric, _ => Array.Empty<double>());
 
     public bool HasResult => SampleCount > 0;
@@ -257,14 +260,14 @@ internal sealed class SimulationSession
         };
     }
 
-    public SimulationSession Duplicate()
+    public SimulationSession Session_CopyInputs(string? id = null)
     {
         return new SimulationSession
         {
-            Id = Guid.NewGuid().ToString("N"),
-            Preset = SessionPreset.Custom,
-            Name = $"{Name} ({Localization.CopySuffix(AppLanguage.Current)})",
-            IsUserNamed = true,
+            Id = id ?? Id,
+            Preset = Preset,
+            Name = Name,
+            IsUserNamed = IsUserNamed,
             Description = Description,
             Gas = Gas,
             PressureBarAbsolute = PressureBarAbsolute,
@@ -282,35 +285,67 @@ internal sealed class SimulationSession
             LiquidDischargeCoefficient = LiquidDischargeCoefficient,
             GasDischargeCoefficient = GasDischargeCoefficient,
             RodLengthMm = RodLengthMm,
-            Connectors = Connectors.Select(connector => connector.Clone()).ToList(),
-            TotalImpulseNs = TotalImpulseNs,
-            BurnTimeSeconds = BurnTimeSeconds,
-            FlightTimeSeconds = FlightTimeSeconds,
-            ApogeeMeters = ApogeeMeters,
-            RangeMeters = RangeMeters,
-            MaxSpeedMs = MaxSpeedMs,
-            DragLossJoules = DragLossJoules,
-            SpecificImpulseSeconds = SpecificImpulseSeconds,
-            DeltaVms = DeltaVms,
-            PeakThrustN = PeakThrustN,
-            MaxConnectorPressureDropBar = MaxConnectorPressureDropBar,
-            ConnectorVolumeMl = ConnectorVolumeMl,
-            BottleneckDiameterMm = BottleneckDiameterMm,
-            PropellantMassKg = PropellantMassKg,
-            InitialGasVolumeLiters = InitialGasVolumeLiters,
-            SampleCount = SampleCount,
-            IntegrationSteps = IntegrationSteps,
-            LastRunUtc = LastRunUtc,
-            ModelAssumptions = ModelAssumptions,
-            TimeSeconds = TimeSeconds.ToArray(),
-            Series = Series.ToDictionary(
-                pair => pair.Key,
-                pair => pair.Value.ToArray())
+            Connectors = Connectors.Select(connector => connector.Clone()).ToList()
         };
     }
 
-    public void ApplyResult(SimulationRunResult result)
+    public bool Session_HasSameInputs(SimulationSession other)
     {
+        return Gas == other.Gas &&
+            PressureBarAbsolute == other.PressureBarAbsolute &&
+            BottleCount == other.BottleCount &&
+            BottleVolumeLiters == other.BottleVolumeLiters &&
+            OutletDiameterMm == other.OutletDiameterMm &&
+            WaterFillPercent == other.WaterFillPercent &&
+            WaterTemperatureCelsius == other.WaterTemperatureCelsius &&
+            DryMassKg == other.DryMassKg &&
+            WaterDensityKgM3 == other.WaterDensityKgM3 &&
+            LaunchAngleDegrees == other.LaunchAngleDegrees &&
+            DragCoefficient == other.DragCoefficient &&
+            FrontalAreaCm2 == other.FrontalAreaCm2 &&
+            LiquidDischargeCoefficient == other.LiquidDischargeCoefficient &&
+            GasDischargeCoefficient == other.GasDischargeCoefficient &&
+            Connectors.Count == other.Connectors.Count &&
+            Connectors.Zip(other.Connectors).All(pair =>
+                pair.First.InnerDiameterMm == pair.Second.InnerDiameterMm &&
+                pair.First.LengthMm == pair.Second.LengthMm &&
+                pair.First.MinorLossCoefficient == pair.Second.MinorLossCoefficient);
+    }
+
+    public SimulationSession Duplicate()
+    {
+        var copy = Session_CopyInputs(Guid.NewGuid().ToString("N"));
+        copy.Preset = SessionPreset.Custom;
+        copy.Name = $"{Name} ({Localization.CopySuffix(AppLanguage.Current)})";
+        copy.IsUserNamed = true;
+        copy.TotalImpulseNs = TotalImpulseNs;
+        copy.BurnTimeSeconds = BurnTimeSeconds;
+        copy.FlightTimeSeconds = FlightTimeSeconds;
+        copy.ApogeeMeters = ApogeeMeters;
+        copy.RangeMeters = RangeMeters;
+        copy.MaxSpeedMs = MaxSpeedMs;
+        copy.DragLossJoules = DragLossJoules;
+        copy.SpecificImpulseSeconds = SpecificImpulseSeconds;
+        copy.DeltaVms = DeltaVms;
+        copy.PeakThrustN = PeakThrustN;
+        copy.MaxConnectorPressureDropBar = MaxConnectorPressureDropBar;
+        copy.ConnectorVolumeMl = ConnectorVolumeMl;
+        copy.BottleneckDiameterMm = BottleneckDiameterMm;
+        copy.PropellantMassKg = PropellantMassKg;
+        copy.InitialGasVolumeLiters = InitialGasVolumeLiters;
+        copy.SampleCount = SampleCount;
+        copy.IntegrationSteps = IntegrationSteps;
+        copy.LastRunUtc = LastRunUtc;
+        copy.ModelAssumptions = ModelAssumptions;
+        copy.TimeSeconds = TimeSeconds.ToArray();
+        copy.Series = Series.ToDictionary(pair => pair.Key, pair => pair.Value.ToArray());
+        return copy;
+    }
+
+    public void ApplyResult(SimulationRunResult? result)
+    {
+        LastRunUtc = result is null ? null : DateTimeOffset.UtcNow;
+        result ??= new SimulationRunResult { TimeSeconds = [], Series = Session_CreateEmptySeries() };
         TotalImpulseNs = result.TotalImpulseNs;
         BurnTimeSeconds = result.BurnTimeSeconds;
         FlightTimeSeconds = result.FlightTimeSeconds;
@@ -327,7 +362,6 @@ internal sealed class SimulationSession
         PropellantMassKg = result.PropellantMassKg;
         InitialGasVolumeLiters = result.InitialGasVolumeLiters;
         IntegrationSteps = result.IntegrationSteps;
-        LastRunUtc = DateTimeOffset.UtcNow;
         ModelAssumptions = result.ModelAssumptions;
         TimeSeconds = result.TimeSeconds;
         Series = result.Series;
