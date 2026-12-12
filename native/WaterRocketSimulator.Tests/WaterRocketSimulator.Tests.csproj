@@ -7,6 +7,7 @@
   </PropertyGroup>
 
   <ItemGroup>
+    <Compile Include="..\WaterRocketSimulator\ChartSampling.cs" Link="ChartSampling.cs" />
     <Compile Include="..\WaterRocketSimulator\Models.cs" Link="Models.cs" />
     <Compile Include="..\WaterRocketSimulator\SimulationEngine.cs" Link="SimulationEngine.cs" />
     <Compile Include="..\WaterRocketSimulator\Localization.cs" Link="Localization.cs" />

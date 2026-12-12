@@ -311,6 +311,7 @@
                                                     FontSize="13" />
                                                 <NumberBox
                                                     x:Name="PressureNumberBox"
+                                                    ValueChanged="Parameter_ValueChanged"
                                                     Grid.Column="1"
                                                     Minimum="1.1"
                                                     Maximum="40"
@@ -336,6 +337,7 @@
                                                     FontSize="13" />
                                                 <NumberBox
                                                     x:Name="OutletDiameterNumberBox"
+                                                    ValueChanged="Parameter_ValueChanged"
                                                     Grid.Column="1"
                                                     Minimum="0.5"
                                                     Maximum="50"
@@ -361,6 +363,7 @@
                                                     FontSize="13" />
                                                 <NumberBox
                                                     x:Name="WaterFillNumberBox"
+                                                    ValueChanged="Parameter_ValueChanged"
                                                     Grid.Column="1"
                                                     Minimum="1"
                                                     Maximum="95"
@@ -386,6 +389,7 @@
                                                     FontSize="13" />
                                                 <NumberBox
                                                     x:Name="DryMassNumberBox"
+                                                    ValueChanged="Parameter_ValueChanged"
                                                     Grid.Column="1"
                                                     Minimum="0.01"
                                                     Maximum="100"
@@ -422,6 +426,7 @@
                                                     FontSize="13" />
                                                 <NumberBox
                                                     x:Name="LaunchAngleNumberBox"
+                                                    ValueChanged="Parameter_ValueChanged"
                                                     Grid.Column="1"
                                                     Minimum="0"
                                                     Maximum="90"
@@ -447,6 +452,7 @@
                                                     FontSize="13" />
                                                 <NumberBox
                                                     x:Name="DragCoefficientNumberBox"
+                                                    ValueChanged="Parameter_ValueChanged"
                                                     Grid.Column="1"
                                                     Minimum="0"
                                                     Maximum="3"
@@ -472,6 +478,7 @@
                                                     FontSize="13" />
                                                 <NumberBox
                                                     x:Name="FrontalAreaNumberBox"
+                                                    ValueChanged="Parameter_ValueChanged"
                                                     Grid.Column="1"
                                                     Minimum="0.01"
                                                     Maximum="1000"
@@ -507,6 +514,7 @@
                                                             FontSize="13" />
                                                         <NumberBox
                                                             x:Name="TemperatureNumberBox"
+                                                            ValueChanged="Parameter_ValueChanged"
                                                             Grid.Column="1"
                                                             Minimum="-5"
                                                             Maximum="95"
@@ -532,6 +540,7 @@
                                                             FontSize="13" />
                                                         <NumberBox
                                                             x:Name="WaterDensityNumberBox"
+                                                            ValueChanged="Parameter_ValueChanged"
                                                             Grid.Column="1"
                                                             Minimum="800"
                                                             Maximum="1200"
@@ -557,6 +566,7 @@
                                                             FontSize="13" />
                                                         <NumberBox
                                                             x:Name="LiquidDischargeNumberBox"
+                                                            ValueChanged="Parameter_ValueChanged"
                                                             Grid.Column="1"
                                                             Minimum="0.1"
                                                             Maximum="1"
@@ -582,6 +592,7 @@
                                                             FontSize="13" />
                                                         <NumberBox
                                                             x:Name="GasDischargeNumberBox"
+                                                            ValueChanged="Parameter_ValueChanged"
                                                             Grid.Column="1"
                                                             Minimum="0.1"
                                                             Maximum="1"
